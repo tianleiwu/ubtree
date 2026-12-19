@@ -13,7 +13,18 @@ from torch import nn
 
 from .dflash import DFlashDraftModel
 from .registry import register_draft
-from .ubtree_components import DepthScoreConditioner, TargetEmbeddingTokenFactorizer
+from .ubtree_components import (
+    CodebookResidualTokenFactorizer,
+    DepthScoreConditioner,
+    TargetEmbeddingTokenFactorizer,
+)
+
+# "target_embedding_mlp": the paper's deep codebooks. "codebook_plus_target_embedding_mlp": free
+# codebooks (warm-startable from a DFlash-2 selector) plus the deep factors as a residual.
+TOKEN_FACTORIZERS = {
+    "target_embedding_mlp": TargetEmbeddingTokenFactorizer,
+    "codebook_plus_target_embedding_mlp": CodebookResidualTokenFactorizer,
+}
 
 
 def _selector_config(config) -> dict:
@@ -43,9 +54,11 @@ class DFlashHiddenBigramSelector(nn.Module):
     def __init__(self, config):
         super().__init__()
         metadata = _selector_config(config)
+        factorizer_type = metadata.get("token_factorizer")
+        if factorizer_type not in TOKEN_FACTORIZERS:
+            raise ValueError(f"UBTree token_factorizer must be one of {sorted(TOKEN_FACTORIZERS)}")
         expected = {
             "architecture": "cp",
-            "token_factorizer": "target_embedding_mlp",
             "depth_conditioning": "unary_correction_two_scale",
             "hidden_projection_type": "shared",
             "adds_unary_logits": True,
@@ -69,7 +82,7 @@ class DFlashHiddenBigramSelector(nn.Module):
             raise ValueError("candidate_k cannot exceed the vocabulary size")
         self.adds_unary_logits = True
         self.hidden_projection = nn.Linear(config.hidden_size, self.rank, bias=False)
-        self.tied_token_factorizer = TargetEmbeddingTokenFactorizer(
+        self.tied_token_factorizer = TOKEN_FACTORIZERS[factorizer_type](
             embedding_size=int(
                 metadata.get("target_embedding_dim", config.hidden_size)
             ),

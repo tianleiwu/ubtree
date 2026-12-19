@@ -13,12 +13,14 @@ from .mtp import Qwen3_5MTPDraftModel
 from .peagle import PEagleDraftModel
 from .registry import DRAFT_REGISTRY, available_drafts, register_draft, resolve_draft
 from .ubtree import UBTreeDraftModel
+from .ubtree_dflash2 import UBTreeDFlash2DraftModel
 
 __all__ = [
     "Eagle3DraftModel",
     "DFlashDraftModel",
     "DFlash2DraftModel",
     "UBTreeDraftModel",
+    "UBTreeDFlash2DraftModel",
     "DominoDraftModel",
     "DSparkDraftModel",
     "LlamaForCausalLMEagle3",

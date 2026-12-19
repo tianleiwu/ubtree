@@ -154,6 +154,11 @@ class TargetEmbeddingTokenFactorizer(nn.Module):
             parameters,
         )
 
+    def full_tables(self, embedding_weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Predecessor/successor factors for the whole vocabulary (differentiable; training)."""
+
+        return self.predecessor_mlp(embedding_weight), self.successor_mlp(embedding_weight)
+
     @torch.inference_mode()
     def materialize_cache(
         self,
@@ -192,6 +197,70 @@ class TargetEmbeddingTokenFactorizer(nn.Module):
             self.vocab_size,
             self.rank,
         ) and tuple(self._successor_cache.shape) == (self.vocab_size, self.rank)
+
+
+class CodebookResidualTokenFactorizer(TargetEmbeddingTokenFactorizer):
+    """Free per-token codebooks plus UBTree's deep target-embedding factors as a residual.
+
+    ``factor(t) = codebook[t] + MLP(E_target[t])``. The codebooks can be warm-started from a DFlash-2
+    candidate selector (whose transition uses the same CP form with free codebooks); the residual MLPs
+    start at zero (output projections zeroed), so such an initialization reproduces the DFlash-2 lattice
+    exactly. Inference materializes the same two ``[vocab, rank]`` tables as the base factorizer.
+    """
+
+    def __init__(self, *, embedding_size: int, hidden_size: int, rank: int, vocab_size: int) -> None:
+        super().__init__(
+            embedding_size=embedding_size, hidden_size=hidden_size, rank=rank, vocab_size=vocab_size
+        )
+        self.predecessor_codebook = nn.Parameter(torch.zeros(self.vocab_size, self.rank))
+        self.successor_codebook = nn.Parameter(torch.zeros(self.vocab_size, self.rank))
+
+    def reset_parameters(self, initializer_range: float) -> None:
+        super().reset_parameters(initializer_range)
+        nn.init.zeros_(self.predecessor_mlp.output_projection.weight)
+        nn.init.zeros_(self.successor_mlp.output_projection.weight)
+        nn.init.normal_(self.predecessor_codebook, std=float(initializer_range))
+        nn.init.zeros_(self.successor_codebook)
+
+    def _codebook(self, role: TokenFactorRole) -> torch.Tensor:
+        if role == "predecessor":
+            return self.predecessor_codebook
+        if role == "successor":
+            return self.successor_codebook
+        raise ValueError(f"Unsupported token factor role: {role!r}.")
+
+    def factors(
+        self,
+        token_ids: torch.LongTensor,
+        *,
+        role: TokenFactorRole,
+        embedding_weight: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        if embedding_weight is None:
+            return super().factors(token_ids, role=role)
+        residual = super().factors(token_ids, role=role, embedding_weight=embedding_weight)
+        return F.embedding(token_ids, self._codebook(role)).to(residual.dtype) + residual
+
+    def full_tables(self, embedding_weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        predecessor, successor = super().full_tables(embedding_weight)
+        return self.predecessor_codebook + predecessor, self.successor_codebook + successor
+
+    @torch.inference_mode()
+    def materialize_cache(self, embedding_weight: torch.Tensor, *, chunk_size: int = 4096) -> None:
+        self._validate_embedding(embedding_weight)
+        signature = self._signature(embedding_weight)
+        if self._cache_signature == signature and self.cache_ready:
+            return
+        dtype = self.predecessor_mlp.input_projection.weight.dtype
+        predecessor_chunks, successor_chunks = [], []
+        for start in range(0, self.vocab_size, int(chunk_size)):
+            stop = min(start + int(chunk_size), self.vocab_size)
+            rows = embedding_weight[start:stop].to(dtype=dtype)
+            predecessor_chunks.append(self.predecessor_codebook[start:stop].to(dtype) + self.predecessor_mlp(rows))
+            successor_chunks.append(self.successor_codebook[start:stop].to(dtype) + self.successor_mlp(rows))
+        self._predecessor_cache = torch.cat(predecessor_chunks, dim=0).contiguous()
+        self._successor_cache = torch.cat(successor_chunks, dim=0).contiguous()
+        self._cache_signature = signature
 
 
 class DepthScoreConditioner(nn.Module):
