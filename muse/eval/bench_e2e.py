@@ -117,7 +117,9 @@ def main() -> None:
     method, draft, block = parse_method(args.method, device)
     sampling = SamplingParams(temperature=args.temperature, top_k=args.top_k, top_p=args.top_p)
     grouped = load_requests(args.rollouts, set(args.suites) if args.suites else None, args.per_suite)
-    max_len = max(len(r.prompt_ids) + r.max_new_tokens for rs in grouped.values() for r in rs) + 64
+    # Slack covers the largest verified tree written past the committed length near a request's end.
+    nodes = method.budget + 1 if method.name == "ubtree" else block
+    max_len = max(len(r.prompt_ids) + r.max_new_tokens for rs in grouped.values() for r in rs) + nodes + 64
     layer_ids = list(draft.target_layer_ids) if draft is not None else [1, 13, 25, 37, 49]
     engine = TargetEngine(
         target, max_batch=args.concurrency, max_len=max_len, capture_layers=layer_ids, max_depth=max(15, block - 1)
