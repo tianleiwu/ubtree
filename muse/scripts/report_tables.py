@@ -25,7 +25,8 @@ LABELS = {
     "dflash2_b8": "DFlash-2 B8",
     "ubtree": "UBTree B16",
 }
-METHODS: list = []  # set in main(): baseline first, then the other DFlash-2 block, then UBTree
+METHODS: list = []  # set in main(): baseline first, then the other DFlash-2 block, then UBTree, then extras
+EXTRAS: list = []  # (method, label) of extra UBTree profiles, each with its own speedup column
 
 
 def load(prefix: str, method: str, tag: str, concurrency: int):
@@ -45,8 +46,9 @@ def table(prefix: str, tag: str, concurrency: int, baseline: str) -> str:
     if not all(runs.values()):
         return f"_missing runs for {tag} c{concurrency}: {[m for m, r in runs.items() if r is None]}_\n"
     lines = [
-        "| Workload | " + " | ".join(label for _, label in METHODS) + f" | UBTree vs {LABELS[baseline]} |",
-        "|---|" + "---:|" * (len(METHODS) + 1),
+        "| Workload | " + " | ".join(label for _, label in METHODS) + f" | UBTree vs {LABELS[baseline]} |"
+        + "".join(f" {label} vs {LABELS[baseline]} |" for _, label in EXTRAS),
+        "|---|" + "---:|" * (len(METHODS) + 1 + len(EXTRAS)),
     ]
     speed_suites = [s for s, _ in SUITES if s.startswith("speed")]
     rows = [(s, label, None) for s, label in SUITES] + [
@@ -62,7 +64,8 @@ def table(prefix: str, tag: str, concurrency: int, baseline: str) -> str:
         best = max(tps, key=tps.get)
         cells = [f"**{c}**" if m == best else c for c, (m, _) in zip(cells, METHODS)]
         ratio = tps["ubtree"] / tps[baseline]
-        lines.append(f"| {label} | " + " | ".join(cells) + f" | **{ratio:.3f}x** |")
+        extra = "".join(f" {tps[m] / tps[baseline]:.3f}x |" for m, _ in EXTRAS)
+        lines.append(f"| {label} | " + " | ".join(cells) + f" | **{ratio:.3f}x** |" + extra)
     return "\n".join(lines) + "\n"
 
 
@@ -76,12 +79,15 @@ def main() -> None:
         help="speedup reference (DFlash-2 B16 = 15 draft tokens, the model's default)",
     )
     parser.add_argument("--no-reference", action="store_true", help="omit the other DFlash-2 block size column")
+    parser.add_argument("--extra", action="append", default=[], help="method=label of an extra UBTree profile column")
     args = parser.parse_args()
     other = "dflash2_b8" if args.baseline == "dflash2_b16" else "dflash2_b16"
     METHODS[:] = [(args.baseline, LABELS[args.baseline] + " (baseline)")]
     if not args.no_reference:
         METHODS.append((other, LABELS[other]))
     METHODS.append(("ubtree", LABELS["ubtree"]))
+    EXTRAS[:] = [tuple(item.split("=", 1)) for item in args.extra]
+    METHODS.extend(EXTRAS)
     for tag, title in (("t1", "Temperature 1.0 (top-k 20, top-p 0.95)"), ("greedy", "Greedy")):
         for concurrency in (1, 4):
             print(f"### {title}, concurrency {concurrency}\n")

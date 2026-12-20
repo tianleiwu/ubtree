@@ -225,12 +225,15 @@ class Qwen4TargetEngine:
         if total + self.max_nodes > self.max_len:
             raise ValueError(f"sequence {total} (+{self.max_nodes} scratch) exceeds max_len {self.max_len}")
         aux_chunks, last_hidden = [], None
-        for s0 in range(0, int(input_ids.numel()), self.prefill_chunk):
-            ids = input_ids[s0 : s0 + self.prefill_chunk].to(self.device)
-            final, aux = self._prefill_chunk(slot, start + s0, ids)
-            aux_chunks.append(aux)
-            last_hidden = final[-1]
-            self.lengths[slot] = start + s0 + int(ids.numel())
+        # Prompt chunks have arbitrary lengths: the fused pieces (compiled once per shape for the verify graphs) run
+        # eagerly here, or every new length recompiles them until dynamo's recompile limit fails the run.
+        with torch.compiler.set_stance("force_eager"):
+            for s0 in range(0, int(input_ids.numel()), self.prefill_chunk):
+                ids = input_ids[s0 : s0 + self.prefill_chunk].to(self.device)
+                final, aux = self._prefill_chunk(slot, start + s0, ids)
+                aux_chunks.append(aux)
+                last_hidden = final[-1]
+                self.lengths[slot] = start + s0 + int(ids.numel())
         return last_hidden, torch.cat(aux_chunks, dim=0)
 
     def _prefill_chunk(self, slot: int, p0: int, ids: torch.Tensor):
