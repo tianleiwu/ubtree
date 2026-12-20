@@ -8,7 +8,8 @@ length and per-request rows. Each suite runs separately so batches never mix sui
       --out /home/tlwu/ubtree_muse/reports/e2e/dflash2_b8_t1_c1
 
 Methods: ``ar``, ``dflash2:<block>`` (official DFlash-2 drafter),
-``ubtree:<ckpt>[:<budget>:<width>[:<tail temperature>]]`` or ``ubtree:<ckpt>:<profile>`` (block 16; defaults
+``ubtree:<ckpt>[:<budget>:<width>[:<tail temperature>[:<block>]]]`` or ``ubtree:<ckpt>:<profile>`` (block 16 unless
+overridden, e.g. 32 to draft 31 positions with a block-16-trained drafter; defaults
 and named ``inference_profiles`` such as ``bs1``/``bs4`` come from the checkpoint's ``bigram_selector`` config).
 """
 
@@ -55,10 +56,11 @@ def parse_method(spec: str, device):
         budget = int(parts[2]) if len(parts) > 2 else int(meta.get("tree_budget", 31))
         width = int(parts[3]) if len(parts) > 3 else int(meta.get("tree_supertree_width", 12))
         tail_temperature = float(parts[4]) if len(parts) > 4 else float(meta.get("tail_temperature", 1.0))
+        block = int(parts[5]) if len(parts) > 5 else int(config.get("block_size", 16))
         candidate_k = int(meta.get("candidate_k", 64))
         draft = load_draft(path, device)
         spec = MethodSpec("ubtree", budget=budget, width=width, candidate_k=candidate_k, tail_temperature=tail_temperature)
-        return spec, draft, 16
+        return spec, draft, block
     raise ValueError(f"unknown method {spec}")
 
 
@@ -117,7 +119,9 @@ def main() -> None:
     grouped = load_requests(args.rollouts, set(args.suites) if args.suites else None, args.per_suite)
     max_len = max(len(r.prompt_ids) + r.max_new_tokens for rs in grouped.values() for r in rs) + 64
     layer_ids = list(draft.target_layer_ids) if draft is not None else [1, 13, 25, 37, 49]
-    engine = TargetEngine(target, max_batch=args.concurrency, max_len=max_len, capture_layers=layer_ids)
+    engine = TargetEngine(
+        target, max_batch=args.concurrency, max_len=max_len, capture_layers=layer_ids, max_depth=max(15, block - 1)
+    )
     draft_engine = None
     if draft is not None:
         draft_engine = DraftEngine(draft, target, max_batch=args.concurrency, max_len=max_len, block=block)

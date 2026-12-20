@@ -86,7 +86,9 @@ class Decoder:
         torch.manual_seed(seed)
         self.step_log: list = []
         self.max_path = 1 if draft_engine is None else int(draft_engine.block)
-        walk = make_walk(target_engine.target, sampling, compile=compile_posts)
+        if self.max_path - 1 > target_engine.boundary - 1:
+            raise ValueError("TargetEngine(max_depth=...) must cover the draft block")
+        walk = make_walk(target_engine.target, sampling, max_depth=self.max_path - 1, compile=compile_posts)
 
         def post(final, aux, slots, starts, *post_inputs):
             # Walk, then commit the accepted path in both caches without leaving the verify graph.

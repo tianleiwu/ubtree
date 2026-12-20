@@ -20,7 +20,12 @@ SUITES = [
     ("speed_throughput_100k", "SPEED-Bench throughput 100k"),
     ("lcb_v6", "LiveCodeBench v6"),
 ]
-METHODS = [("dflash2_b8", "DFlash-2 B8 (baseline)"), ("dflash2_b16", "DFlash-2 B16"), ("ubtree", "UBTree B16")]
+LABELS = {
+    "dflash2_b16": "DFlash-2 B16",
+    "dflash2_b8": "DFlash-2 B8",
+    "ubtree": "UBTree B16",
+}
+METHODS: list = []  # set in main(): baseline first, then the other DFlash-2 block, then UBTree
 
 
 def load(prefix: str, method: str, tag: str, concurrency: int):
@@ -35,12 +40,12 @@ def aggregate(summary: dict, suites: list) -> dict:
     return {"al": tokens / max(1, rounds), "decode_tps": tokens / max(1e-9, seconds)}
 
 
-def table(prefix: str, tag: str, concurrency: int) -> str:
+def table(prefix: str, tag: str, concurrency: int, baseline: str) -> str:
     runs = {m: load(prefix, m, tag, concurrency) for m, _ in METHODS}
     if not all(runs.values()):
         return f"_missing runs for {tag} c{concurrency}: {[m for m, r in runs.items() if r is None]}_\n"
     lines = [
-        "| Workload | " + " | ".join(label for _, label in METHODS) + " | UBTree vs B8 |",
+        "| Workload | " + " | ".join(label for _, label in METHODS) + f" | UBTree vs {LABELS[baseline]} |",
         "|---|" + "---:|" * (len(METHODS) + 1),
     ]
     speed_suites = [s for s, _ in SUITES if s.startswith("speed")]
@@ -56,7 +61,7 @@ def table(prefix: str, tag: str, concurrency: int) -> str:
             cells.append(f"{stats['al']:.2f} / {stats['decode_tps']:.1f}")
         best = max(tps, key=tps.get)
         cells = [f"**{c}**" if m == best else c for c, (m, _) in zip(cells, METHODS)]
-        ratio = tps["ubtree"] / tps["dflash2_b8"]
+        ratio = tps["ubtree"] / tps[baseline]
         lines.append(f"| {label} | " + " | ".join(cells) + f" | **{ratio:.3f}x** |")
     return "\n".join(lines) + "\n"
 
@@ -64,12 +69,24 @@ def table(prefix: str, tag: str, concurrency: int) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--prefix", default="final")
+    parser.add_argument(
+        "--baseline",
+        default="dflash2_b16",
+        choices=["dflash2_b16", "dflash2_b8"],
+        help="speedup reference (DFlash-2 B16 = 15 draft tokens, the model's default)",
+    )
     args = parser.parse_args()
+    other = "dflash2_b8" if args.baseline == "dflash2_b16" else "dflash2_b16"
+    METHODS[:] = [
+        (args.baseline, LABELS[args.baseline] + " (baseline)"),
+        (other, LABELS[other]),
+        ("ubtree", LABELS["ubtree"]),
+    ]
     for tag, title in (("t1", "Temperature 1.0 (top-k 20, top-p 0.95)"), ("greedy", "Greedy")):
         for concurrency in (1, 4):
             print(f"### {title}, concurrency {concurrency}\n")
             print("Each cell: acceptance length (tokens per verification step) / decode throughput (tok/s).\n")
-            print(table(args.prefix, tag, concurrency))
+            print(table(args.prefix, tag, concurrency, args.baseline))
     for tag in ("t1", "greedy"):
         path = os.path.join(REPORTS, f"{args.prefix}_ar_{tag}_c1_sub12.json")
         if os.path.exists(path):

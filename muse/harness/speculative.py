@@ -126,6 +126,18 @@ def dflash2_lattice(draft, target, hidden, anchor_tokens):
     return ids, values, scores.float()
 
 
+def _depth_scales(selector, depth: int, device):
+    """Per-depth (alpha, lambda) for ``depth`` draft positions; depths past the trained block (inference with
+    a larger block than training) reuse the last trained scales."""
+
+    alpha, lam = selector.depth_conditioner.scales(dtype=torch.float32, device=device)
+    if depth > alpha.shape[0]:
+        pad = depth - alpha.shape[0]
+        alpha = torch.cat([alpha, alpha[-1:].expand(pad)])
+        lam = torch.cat([lam, lam[-1:].expand(pad)])
+    return alpha[:depth], lam[:depth]
+
+
 def ubtree_lattice(draft, target, hidden, anchor_tokens, candidate_k: int):
     """UBTree edge log-probabilities [B, D, K, K] and candidate ids [B, D, K]."""
 
@@ -137,8 +149,8 @@ def ubtree_lattice(draft, target, hidden, anchor_tokens, candidate_k: int):
     gate = selector.project_hidden(hidden).float()
     states = selector.predecessor_factors(predecessor_ids).float() * gate[:, :, None, :]
     correction = torch.einsum("adpr,adkr->adpk", states, selector.successor_factors(ids).float())
-    alpha, lam = selector.depth_conditioner.scales(dtype=torch.float32, device=hidden.device)
-    logits = alpha[:depth, None, None] * values[:, :, None, :] + lam[:depth, None, None] * correction
+    alpha, lam = _depth_scales(selector, depth, hidden.device)
+    logits = alpha[:, None, None] * values[:, :, None, :] + lam[:, None, None] * correction
     return torch.log_softmax(logits, dim=-1), ids
 
 
@@ -366,10 +378,11 @@ def sampled_walk(p_ids, p_probs, tokens, parents, valid, sampled, q_sampled, tai
     return on_path, bonus.gather(1, last[:, None])[:, 0]
 
 
-def expected_accept(p_ids, p_probs, tokens, parents, valid, sampled, q_sampled, iterations):
+def expected_accept(p_ids, p_probs, tokens, parents, valid, sampled, q_sampled, iterations, return_reach=False):
     """E[accepted draft tokens] of :func:`sampled_walk` for a realized proposal, in closed form over the
     walk's randomness: deterministic child ``v`` of ``u`` is accepted w.p. ``p_u(t_v)``, the sampled child
-    w.p. ``(1 - p_u(det)) * min(1, p_res(x) / q_tail(x))``; sums reach probabilities over the tree [B]."""
+    w.p. ``(1 - p_u(det)) * min(1, p_res(x) / q_tail(x))``; sums reach probabilities over the tree [B]
+    (``return_reach`` also returns the per-node reach probabilities [B, N])."""
 
     batch, nodes, top = p_ids.shape
     probs = p_probs.float()
@@ -389,4 +402,5 @@ def expected_accept(p_ids, p_probs, tokens, parents, valid, sampled, q_sampled, 
     reach = (torch.arange(nodes, device=p_ids.device) == 0).float()[None].expand(batch, -1)
     for _ in range(iterations):
         reach = torch.where(child, accept * reach.gather(1, par), reach)
-    return (reach * child).sum(1)
+    expected = (reach * child).sum(1)
+    return (expected, reach) if return_reach else expected
