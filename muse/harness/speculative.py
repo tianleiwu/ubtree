@@ -364,3 +364,29 @@ def sampled_walk(p_ids, p_probs, tokens, parents, valid, sampled, q_sampled, tai
     rejected = has_sampled & ~hit_any & (residual.sum(-1) > 0)
     bonus = torch.where(rejected, sample_sparse(p_ids, residual, uniforms[..., 2]), y)
     return on_path, bonus.gather(1, last[:, None])[:, 0]
+
+
+def expected_accept(p_ids, p_probs, tokens, parents, valid, sampled, q_sampled, iterations):
+    """E[accepted draft tokens] of :func:`sampled_walk` for a realized proposal, in closed form over the
+    walk's randomness: deterministic child ``v`` of ``u`` is accepted w.p. ``p_u(t_v)``, the sampled child
+    w.p. ``(1 - p_u(det)) * min(1, p_res(x) / q_tail(x))``; sums reach probabilities over the tree [B]."""
+
+    batch, nodes, top = p_ids.shape
+    probs = p_probs.float()
+    child = valid & (parents >= 0)
+    par = parents.clamp(min=0)
+    p_of_child = (
+        probs.gather(1, par[..., None].expand(-1, -1, top))
+        * (p_ids.gather(1, par[..., None].expand(-1, -1, top)) == tokens[..., None])
+    ).sum(-1)
+    det = child & ~sampled
+    det_mass = torch.zeros_like(p_of_child).scatter_add(1, par, torch.where(det, p_of_child, 0.0))
+    remaining = (1.0 - det_mass).clamp(min=0.0).gather(1, par)
+    accept_sampled = remaining * torch.clamp(
+        p_of_child / remaining.clamp(min=1e-30) / q_sampled.float().clamp(min=1e-30), max=1.0
+    )
+    accept = torch.where(det, p_of_child, torch.where(child & sampled, accept_sampled, 0.0))
+    reach = (torch.arange(nodes, device=p_ids.device) == 0).float()[None].expand(batch, -1)
+    for _ in range(iterations):
+        reach = torch.where(child, accept * reach.gather(1, par), reach)
+    return (reach * child).sum(1)

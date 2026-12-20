@@ -8,8 +8,8 @@ length and per-request rows. Each suite runs separately so batches never mix sui
       --out /home/tlwu/ubtree_muse/reports/e2e/dflash2_b8_t1_c1
 
 Methods: ``ar``, ``dflash2:<block>`` (official DFlash-2 drafter),
-``ubtree:<ckpt>[:<budget>:<width>[:<tail temperature>]]`` (block 16; tree defaults from the checkpoint's
-``bigram_selector`` config).
+``ubtree:<ckpt>[:<budget>:<width>[:<tail temperature>]]`` or ``ubtree:<ckpt>:<profile>`` (block 16; defaults
+and named ``inference_profiles`` such as ``bs1``/``bs4`` come from the checkpoint's ``bigram_selector`` config).
 """
 
 from __future__ import annotations
@@ -48,9 +48,13 @@ def parse_method(spec: str, device):
         path = parts[1]
         config = json.load(open(os.path.join(path, "config.json")))
         meta = config.get("dflash_config", {}).get("bigram_selector", {})
+        profiles = meta.get("inference_profiles", {})
+        if len(parts) == 3 and parts[2] in profiles:  # ubtree:<ckpt>:<profile name>
+            meta = {**meta, **profiles[parts[2]]}
+            parts = parts[:2]
         budget = int(parts[2]) if len(parts) > 2 else int(meta.get("tree_budget", 31))
         width = int(parts[3]) if len(parts) > 3 else int(meta.get("tree_supertree_width", 12))
-        tail_temperature = float(parts[4]) if len(parts) > 4 else 1.0
+        tail_temperature = float(parts[4]) if len(parts) > 4 else float(meta.get("tail_temperature", 1.0))
         candidate_k = int(meta.get("candidate_k", 64))
         draft = load_draft(path, device)
         spec = MethodSpec("ubtree", budget=budget, width=width, candidate_k=candidate_k, tail_temperature=tail_temperature)

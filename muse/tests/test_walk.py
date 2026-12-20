@@ -113,3 +113,29 @@ def test_dflash2_chain_walk_is_lossless():
     on_path, bonus = _walk(tokens, parents, valid, layout, p_ids_table, p_probs_table, DEPTH)
     assert on_path[:, 1:].any(1).float().mean() > 0.3
     _check(tokens, on_path, bonus, anchor, p_ids_table, p_probs_table)
+
+
+def test_expected_accept_matches_monte_carlo():
+    from muse.harness.speculative import expected_accept
+
+    gen = torch.Generator().manual_seed(3)
+    torch.manual_seed(3)
+    p_ids_table, p_probs_table = _markov_target(gen)
+    anchor = 11
+    edges, ids = _lattice(gen, p_ids_table, p_probs_table, anchor)
+    tree = build_pruned_trees(edges, ids, budget=12, width=4)
+    skeleton = flatten_tree(tree, torch.tensor([anchor], device="cuda"), 12)
+    _, depths, parents, _, valid, _ = skeleton
+    uniforms = torch.rand(depths.shape, device="cuda")
+    tokens, *layout = hybrid_assign(
+        parents, depths, valid, edges, ids, torch.tensor([anchor], device="cuda"), uniforms, DEPTH, 0.7
+    )
+    # One realized proposal, many walks: the closed form must match the Monte Carlo mean path length.
+    expand = lambda t: t.expand(SAMPLES, *t.shape[1:]).contiguous()
+    tokens_b, parents_b, valid_b = expand(tokens), expand(parents), expand(valid)
+    layout_b = [expand(t) for t in layout]
+    on_path, _ = _walk(tokens_b, parents_b, valid_b, layout_b, p_ids_table, p_probs_table, DEPTH)
+    monte_carlo = (on_path.sum(1) - 1).float().mean().item()
+    p_ids, p_probs = p_ids_table[tokens], p_probs_table[tokens]
+    closed = expected_accept(p_ids, p_probs, tokens, parents, valid, layout[0], layout[1], DEPTH).item()
+    assert abs(closed - monte_carlo) < 0.01 + 0.01 * closed, (closed, monte_carlo)
