@@ -75,13 +75,13 @@ def main() -> None:
         choices=["dflash2_b16", "dflash2_b8"],
         help="speedup reference (DFlash-2 B16 = 15 draft tokens, the model's default)",
     )
+    parser.add_argument("--no-reference", action="store_true", help="omit the other DFlash-2 block size column")
     args = parser.parse_args()
     other = "dflash2_b8" if args.baseline == "dflash2_b16" else "dflash2_b16"
-    METHODS[:] = [
-        (args.baseline, LABELS[args.baseline] + " (baseline)"),
-        (other, LABELS[other]),
-        ("ubtree", LABELS["ubtree"]),
-    ]
+    METHODS[:] = [(args.baseline, LABELS[args.baseline] + " (baseline)")]
+    if not args.no_reference:
+        METHODS.append((other, LABELS[other]))
+    METHODS.append(("ubtree", LABELS["ubtree"]))
     for tag, title in (("t1", "Temperature 1.0 (top-k 20, top-p 0.95)"), ("greedy", "Greedy")):
         for concurrency in (1, 4):
             print(f"### {title}, concurrency {concurrency}\n")

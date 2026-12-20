@@ -14,15 +14,14 @@ def main() -> None:
     parser.add_argument("--ubtree", required=True)
     parser.add_argument("--bs1", required=True, help="budget:width:tail_temperature at concurrency 1")
     parser.add_argument("--bs4", required=True, help="budget:width:tail_temperature at concurrency 4")
+    parser.add_argument("--dflash2-blocks", type=int, nargs="+", default=[16, 8],
+                        help="DFlash-2 block sizes to benchmark (16 = the drafter's default 15 draft tokens)")
     parser.add_argument("--prefix", default="final")
     parser.add_argument("--ar-per-suite", type=int, default=12)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
-    methods = {
-        "dflash2_b8": lambda c: "dflash2:8",
-        "dflash2_b16": lambda c: "dflash2:16",
-        "ubtree": lambda c: f"ubtree:{args.ubtree}:{args.bs1 if c == 1 else args.bs4}",
-    }
+    methods = {f"dflash2_b{b}": (lambda c, b=b: f"dflash2:{b}") for b in args.dflash2_blocks}
+    methods["ubtree"] = lambda c: f"ubtree:{args.ubtree}:{args.bs1 if c == 1 else args.bs4}"
     jobs = []
     # Long concurrency-1 runs first so the queue finishes evenly.
     for concurrency in (1, 4):
