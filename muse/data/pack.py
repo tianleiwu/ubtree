@@ -26,13 +26,17 @@ def main() -> None:
     mix_codes: dict[str, int] = {}
     effort_codes: dict[str, int] = {}
     seen: set[str] = set()
-    dropped = {"duplicate": 0, "short": 0}
+    dropped = {"duplicate": 0, "short": 0, "bad_json": 0}
     position = 0
     with open(os.path.join(args.out, "tokens.bin"), "wb") as tokens_out:
         for path in args.inputs:
             with open(path, encoding="utf-8") as handle:
                 for line in handle:
-                    row = json.loads(line)
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:  # a partial last line of a stopped generator
+                        dropped["bad_json"] += 1
+                        continue
                     key = f"{row['id']}#{row.get('turn', 0)}"
                     if key in seen:
                         dropped["duplicate"] += 1

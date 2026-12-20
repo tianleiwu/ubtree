@@ -26,10 +26,11 @@ def parse_profile(text: str) -> tuple[str, dict]:
     return name, {"tree_budget": int(budget), "tree_supertree_width": int(width), "tail_temperature": float(tau)}
 
 
-def materialize_tables(checkpoint: str, target_path: str, device: str = "cuda") -> dict:
+def materialize_tables(checkpoint: str, target_path: str, device: str = "cuda", load_draft=None) -> dict:
     from safetensors import safe_open
 
-    from muse.eval.replay_eval import load_draft
+    if load_draft is None:
+        from muse.eval.replay_eval import load_draft
 
     draft = load_draft(checkpoint, torch.device(device))
     with safe_open(_embedding_file(target_path), "pt") as handle:
@@ -56,14 +57,15 @@ def _embedding_file(target_path: str) -> str:
     return os.path.join(target_path, index["weight_map"][_embedding_key(target_path)])
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(description: str = __doc__, assistant: str = DEFAULT_DRAFT_PATH, target: str = DEFAULT_TARGET_PATH,
+         load_draft=None) -> None:
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--profile", action="append", default=[], help="name=budget:width:tail_temperature")
     parser.add_argument("--default-profile", default="bs1")
-    parser.add_argument("--assistant", default=DEFAULT_DRAFT_PATH)
-    parser.add_argument("--target", default=DEFAULT_TARGET_PATH)
+    parser.add_argument("--assistant", default=assistant)
+    parser.add_argument("--target", default=target)
     parser.add_argument("--eval-summaries", nargs="*", default=[])
     parser.add_argument("--skip-tables", action="store_true")
     parser.add_argument("--device", default="cuda", help="device for materializing the factor tables")
@@ -89,7 +91,7 @@ def main() -> None:
         if os.path.exists(source):
             shutil.copy2(source, os.path.join(args.output, name))
     if not args.skip_tables:
-        tables = materialize_tables(args.checkpoint, args.target, args.device)
+        tables = materialize_tables(args.checkpoint, args.target, args.device, load_draft)
         save_file(tables, os.path.join(args.output, "ubtree_factor_tables.safetensors"))
     if args.eval_summaries:
         os.makedirs(os.path.join(args.output, "eval"), exist_ok=True)

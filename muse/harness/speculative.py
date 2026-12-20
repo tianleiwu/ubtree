@@ -197,6 +197,13 @@ def make_draft_post(method, draft, target, sampling: SamplingParams, compile: bo
             tokens, depths, parents, ancestors, valid, _ = flatten_tree(tree, anchor_tokens, method.budget)
             if sampling.greedy:
                 return tokens, depths, parents, ancestors, valid
+            if method.tail_temperature <= 0:
+                # Deterministic tree (tail temperature 0): every child is a point mass, so the walk samples the
+                # target and follows the matching child.
+                batch, nodes = tokens.shape
+                none = torch.zeros((batch, nodes), dtype=torch.bool, device=tokens.device)
+                tail = torch.zeros((batch, nodes, ids.shape[2]), dtype=torch.float32, device=tokens.device)
+                return tokens, depths, parents, ancestors, valid, none, tail[..., 0], tail.long(), tail
             uniforms = torch.rand(tokens.shape, device=tokens.device)
             layout = hybrid_assign(
                 parents, depths, valid, edges, ids, anchor_tokens, uniforms, ids.shape[1], method.tail_temperature
