@@ -19,13 +19,23 @@ from muse.replay import set_inference_block_size
 
 class DraftEngine:
     def __init__(
-        self, draft, target, *, max_batch: int, max_len: int, block: int, use_graphs: bool = True
+        self,
+        draft,
+        target,
+        *,
+        max_batch: int,
+        max_len: int,
+        block: int,
+        use_graphs: bool = True,
+        block_causal: bool = False,
     ) -> None:
         config = draft.config
         self.draft = draft
         self.target = target
         self.layers = list(draft.layers)
         self.block = int(block)
+        # Muse's DFlash-2 is served bidirectionally inside the block; Qwen4's causally.
+        self.block_causal = bool(block_causal)
         if not draft.sliding_window:
             raise ValueError("DraftEngine expects a sliding-window draft (Muse DFlash-2 backbone)")
         self.window = int(draft.sliding_window)
@@ -120,6 +130,10 @@ class DraftEngine:
         span = self.window - 1
         boundary = max(16, 1 << (block - 1).bit_length())
         depths = offsets.expand(batch, block).contiguous()
+        ancestors = None
+        if self.block_causal:
+            ancestors = torch.ones((block, block), dtype=torch.bool, device=device).tril()
+            ancestors = ancestors.expand(batch, -1, -1).contiguous()
         cache_seqlens = anchors.to(torch.int32)
         leftpad = (anchors - span + boundary).clamp(min=0).to(torch.int32)
         batch_index = slots.to(torch.int32)
@@ -155,6 +169,7 @@ class DraftEngine:
                 prefix_out=prefix_out,
                 prefix_lse=prefix_lse,
                 depths=depths,
+                ancestors=ancestors,
                 boundary=boundary,
                 window_left=span,
             ).reshape(batch, block, self.heads * self.head_dim)

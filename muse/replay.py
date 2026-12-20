@@ -106,8 +106,8 @@ class DraftRunner:
         self.draft = draft
         self.target = target
         self.block = int(block_size or draft.block_size)
-        if not 2 <= self.block <= int(draft.block_size):
-            raise ValueError(f"inference block size {self.block} outside [2, {draft.block_size}]")
+        if self.block < 2:
+            raise ValueError(f"inference block size {self.block} must be >= 2")
         self.mask_token_id = int(draft.mask_token_id)
         self.window = draft.sliding_window
         self.layer_types = tuple(getattr(draft, "layer_types", ("full_attention",)))

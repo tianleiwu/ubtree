@@ -20,9 +20,9 @@ REPORTS = os.environ.get("MUSE_REPORTS_DIR", "/home/tlwu/ubtree_muse/reports/e2e
 LOGS = os.environ.get("MUSE_LOGS_DIR", "/home/tlwu/ubtree_muse/logs")
 
 
-def command(job: dict) -> list:
+def command(job: dict, module: str = "muse.eval.bench_e2e") -> list:
     cmd = [
-        sys.executable, "-m", "muse.eval.bench_e2e",
+        sys.executable, "-m", job.get("module", module),
         "--method", job["method"],
         "--temperature", str(job.get("temperature", 1.0)),
         "--concurrency", str(job.get("concurrency", 1)),
@@ -33,6 +33,7 @@ def command(job: dict) -> list:
         cmd += ["--rollouts", job["rollouts"]]
     if job.get("suites"):
         cmd += ["--suites", *job["suites"]]
+    cmd += [str(a) for a in job.get("extra_args", [])]
     return cmd
 
 
@@ -53,6 +54,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--gpus", nargs="+", required=True)
     parser.add_argument("--jobs", required=True)
+    parser.add_argument("--module", default="muse.eval.bench_e2e", help="benchmark module (e.g. qwen4.eval.bench_e2e)")
     args = parser.parse_args()
     jobs = [j for j in json.load(open(args.jobs)) if not os.path.exists(os.path.join(REPORTS, j["name"] + ".json"))]
     os.makedirs(REPORTS, exist_ok=True)
@@ -69,7 +71,7 @@ def main() -> None:
                 job = jobs.pop(0)
                 env = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu, TRITON_DEFAULT_FP_FUSION="1")
                 log = open(os.path.join(LOGS, f"bench_{job['name']}.log"), "w")
-                proc = subprocess.Popen(command(job), env=env, stdout=log, stderr=subprocess.STDOUT)
+                proc = subprocess.Popen(command(job, args.module), env=env, stdout=log, stderr=subprocess.STDOUT)
                 running[gpu] = (proc, job, log)
                 print(f"[{time.strftime('%H:%M:%S')}] gpu {gpu} started {job['name']}", flush=True)
         time.sleep(10)

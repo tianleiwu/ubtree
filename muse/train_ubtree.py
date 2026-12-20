@@ -40,7 +40,7 @@ from muse.sampling import sparse_target_probs
 from muse.target import CAPTURE_LAYER_OUTPUT, DEFAULT_TARGET_PATH, load_muse_text_target
 
 
-def parse_args(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--init", required=True, help="UBTree HF checkpoint directory to start from")
     parser.add_argument("--data", nargs="+", required=True, help="packed dataset directories")
@@ -76,14 +76,19 @@ def parse_args(argv=None):
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", action="store_true")
-    return parser.parse_args(argv)
+    return parser
+
+
+def parse_args(argv=None):
+    return build_parser().parse_args(argv)
 
 
 # ---------------------------------------------------------------------------------------------------
-# Masks (Muse DFlash-2 serving contract: per-query context window, bidirectional within the block).
+# Masks (Muse DFlash-2 serving contract: per-query context window, bidirectional within the block;
+# ``block_causal`` for drafters served causally inside the block, e.g. Qwen4's).
 
 
-def flex_block_mask(rel_anchors: torch.Tensor, ctx_len: int, block: int, window, device):
+def flex_block_mask(rel_anchors: torch.Tensor, ctx_len: int, block: int, window, device, block_causal: bool = False):
     from torch.nn.attention.flex_attention import create_block_mask
 
     num = int(rel_anchors.numel())
@@ -96,6 +101,8 @@ def flex_block_mask(rel_anchors: torch.Tensor, ctx_len: int, block: int, window,
         is_ctx = kv_idx < ctx_len
         ctx = is_ctx & (kv_idx < anchor) & (kv_idx >= anchor + q_off - (win - 1))
         draft = (~is_ctx) & ((kv_idx - ctx_len) // block == q_block)
+        if block_causal:
+            draft = draft & ((kv_idx - ctx_len) % block <= q_off)
         return ctx | draft
 
     return create_block_mask(
@@ -103,10 +110,10 @@ def flex_block_mask(rel_anchors: torch.Tensor, ctx_len: int, block: int, window,
     )
 
 
-def dense_block_mask(rel_anchors: torch.Tensor, ctx_len: int, block: int, window, device):
+def dense_block_mask(rel_anchors: torch.Tensor, ctx_len: int, block: int, window, device, block_causal: bool = False):
     from muse.replay import draft_attention_mask
 
-    return draft_attention_mask(rel_anchors.to(device), ctx_len, block, window, block_causal=False)
+    return draft_attention_mask(rel_anchors.to(device), ctx_len, block, window, block_causal=block_causal)
 
 
 def _selector_forward(self, mode, *args):
@@ -135,6 +142,9 @@ def _selector_forward(self, mode, *args):
 
 
 class Trainer:
+    # Attention inside a draft block (Muse's DFlash-2 is served bidirectionally).
+    block_causal = False
+
     def __init__(self, args) -> None:
         self.args = args
         self.rank = dist.get_rank()
@@ -142,9 +152,7 @@ class Trainer:
         self.device = torch.device("cuda", torch.cuda.current_device())
         torch.manual_seed(args.seed + self.rank)
         random.seed(args.seed + self.rank)
-        self.target = load_muse_text_target(
-            args.target, device=self.device, attn_implementation=register_muse_fa3()
-        )
+        self.target = self._load_target()
         self._build_draft()
         self.datasets = [PackedDataset(path) for path in args.data]
         self.items = [(d, i) for d, ds in enumerate(self.datasets) for i in range(len(ds))]
@@ -157,12 +165,21 @@ class Trainer:
             self._load_resume()
 
     # -- model -------------------------------------------------------------------------------------
-    def _build_draft(self) -> None:
-        from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
+    def _load_target(self):
+        return load_muse_text_target(
+            self.args.target, device=self.device, attn_implementation=register_muse_fa3()
+        )
+
+    def _load_draft_model(self, path: str):
         from specforge.modeling.draft.ubtree_dflash2 import UBTreeDFlash2DraftModel
 
+        return UBTreeDFlash2DraftModel.from_pretrained(path, dtype=torch.float32)
+
+    def _build_draft(self) -> None:
+        from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
+
         args = self.args
-        draft = UBTreeDFlash2DraftModel.from_pretrained(args.init, dtype=torch.float32)
+        draft = self._load_draft_model(args.init)
         draft.config._attn_implementation = "flex_attention" if args.attention == "flex" else "sdpa"
         if args.freeze_backbone:
             for name, parameter in draft.named_parameters():
@@ -363,7 +380,7 @@ class Trainer:
         ).unsqueeze(0)
         relative = anchors - ctx_start
         builder = flex_block_mask if args.attention == "flex" else dense_block_mask
-        mask = builder(relative, ctx_len, block, self.window, self.device)
+        mask = builder(relative, ctx_len, block, self.window, self.device, block_causal=self.block_causal)
         masks = {layer_type: mask for layer_type in set(self.draft.layer_types)}
         kwargs = {"kernel_options": {"BACKEND": "TRITON"}} if args.attention == "flex" else {}
         grad_context = torch.no_grad() if args.freeze_backbone else torch.enable_grad()
@@ -513,8 +530,9 @@ class Trainer:
             print(f"resumed at step {self.step}", flush=True)
 
 
-def main() -> None:
-    args = parse_args()
+def main(trainer_cls=None, args=None) -> None:
+    args = args or parse_args()
+    trainer_cls = trainer_cls or Trainer
     torch.backends.cuda.matmul.allow_tf32 = True
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
     torch.cuda.set_device(local_rank)
@@ -523,7 +541,7 @@ def main() -> None:
     if dist.get_rank() == 0:
         with open(os.path.join(args.output, "args.json"), "w") as handle:
             json.dump(vars(args), handle, indent=1)
-    trainer = Trainer(args)
+    trainer = trainer_cls(args)
     if dist.get_rank() == 0:
         print(f"total optimizer steps {trainer.total_steps}, items {len(trainer.items)}", flush=True)
     trainer.train()

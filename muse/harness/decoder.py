@@ -68,6 +68,8 @@ def _pinned(values, dtype=torch.int64):
 
 
 class Decoder:
+    stop_tokens = STOP_TOKENS
+
     def __init__(
         self,
         target_engine,
@@ -147,11 +149,10 @@ class Decoder:
         self._check_stop(state, 1)
         return state
 
-    @staticmethod
-    def _check_stop(state: _State, added: int) -> None:
+    def _check_stop(self, state: _State, added: int) -> None:
         out = state.out
         for index in range(len(out) - added, len(out)):
-            if out[index] in STOP_TOKENS:
+            if out[index] in self.stop_tokens:
                 del out[index + 1 :]
                 state.finish = "stop"
                 return
