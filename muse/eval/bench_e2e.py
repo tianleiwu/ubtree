@@ -31,7 +31,7 @@ from muse.harness.speculative import SamplingParams
 from muse.harness.target_engine import TargetEngine
 from muse.target import DEFAULT_DRAFT_PATH, load_muse_text_target
 
-DEFAULT_ROLLOUTS = "/home/tlwu/ubtree_muse/eval/rollouts_t1.jsonl"
+DEFAULT_ROLLOUTS = os.environ.get("MUSE_EVAL_ROLLOUTS", "/home/tlwu/ubtree_muse/eval/rollouts_t1.jsonl")
 BUDGETS = {"lcb_v6": 8192}
 DEFAULT_BUDGET = 2048
 

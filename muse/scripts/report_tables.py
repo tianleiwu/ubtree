@@ -9,7 +9,7 @@ import argparse
 import json
 import os
 
-REPORTS = "/home/tlwu/ubtree_muse/reports/e2e"
+REPORTS = os.environ.get("MUSE_REPORTS_DIR", "/home/tlwu/ubtree_muse/reports/e2e")
 SUITES = [
     ("speed_qualitative", "SPEED-Bench qualitative"),
     ("speed_throughput_1k", "SPEED-Bench throughput 1k"),

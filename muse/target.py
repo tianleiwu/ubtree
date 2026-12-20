@@ -15,12 +15,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
+import os
+
 import torch
 import torch.nn.functional as F
 from torch import nn
 
-DEFAULT_TARGET_PATH = "/data/models/Muse-Glimmer-1.5-30B"
-DEFAULT_DRAFT_PATH = "/data/models/Muse-Glimmer-1.5-30B-assistant"
+# Override with MUSE_TARGET_PATH / MUSE_DRAFT_PATH (target and official DFlash-2 assistant folders).
+DEFAULT_TARGET_PATH = os.environ.get("MUSE_TARGET_PATH", "/data/models/Muse-Glimmer-1.5-30B")
+DEFAULT_DRAFT_PATH = os.environ.get("MUSE_DRAFT_PATH", "/data/models/Muse-Glimmer-1.5-30B-assistant")
 
 CAPTURE_LAYER_INPUT = "layer_input"
 CAPTURE_LAYER_OUTPUT = "layer_output"

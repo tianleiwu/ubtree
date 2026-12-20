@@ -3,7 +3,8 @@
   python -m muse.scripts.run_bench_queue --gpus 0 1 2 3 --jobs jobs.json
 
 ``jobs.json``: a list of ``{"name": ..., "method": ..., "temperature": 1.0, "concurrency": 1,
-"per_suite": 0, "suites": [...]}`` (``suites``/``per_suite`` optional).
+"per_suite": 0, "suites": [...]}`` (``suites``/``per_suite`` optional). Summaries go to ``$MUSE_REPORTS_DIR``
+and logs to ``$MUSE_LOGS_DIR``.
 """
 
 from __future__ import annotations
@@ -15,8 +16,8 @@ import subprocess
 import sys
 import time
 
-REPORTS = "/home/tlwu/ubtree_muse/reports/e2e"
-LOGS = "/home/tlwu/ubtree_muse/logs"
+REPORTS = os.environ.get("MUSE_REPORTS_DIR", "/home/tlwu/ubtree_muse/reports/e2e")
+LOGS = os.environ.get("MUSE_LOGS_DIR", "/home/tlwu/ubtree_muse/logs")
 
 
 def command(job: dict) -> list:
@@ -55,6 +56,7 @@ def main() -> None:
     args = parser.parse_args()
     jobs = [j for j in json.load(open(args.jobs)) if not os.path.exists(os.path.join(REPORTS, j["name"] + ".json"))]
     os.makedirs(REPORTS, exist_ok=True)
+    os.makedirs(LOGS, exist_ok=True)
     running: dict = {}
     while jobs or running:
         for gpu, (proc, job, log) in list(running.items()):
