@@ -128,10 +128,11 @@ def main() -> None:
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     summary = {"method": args.method, "sampling": vars(sampling), "stride": args.stride, "suites": {}}
     per_point: dict = {}
+    depth_points: dict = {}
     start_time = time.time()
     for suite, rows in grouped.items():
-        values, capped = [], []
-        for row in rows:
+        values, capped, row_ids = [], [], []
+        for index, row in enumerate(rows):
             out = row["output_ids"][: args.max_new]
             engine.reset(0)
             draft_engine.reset(0)
@@ -151,10 +152,13 @@ def main() -> None:
                 verify = engine.verify([0], tokens, depths, ancestors, post_inputs)
                 values.append(float(verify.extra[0][0]))
                 capped.append(float(verify.extra[1][0]))
+                row_ids.append(index)
                 chunk = torch.tensor(out[t : t + args.stride], device=device)
                 _, aux = engine.prefill(0, chunk)
                 draft_engine.extend_context(0, aux)
         per_point[suite] = lengths = 1.0 + np.asarray(values)
+        depth_points[f"{suite}__full"] = np.asarray(capped)
+        depth_points[f"{suite}__row"] = np.asarray(row_ids)
         stats = {"points": int(lengths.size), **_estimates(lengths), "p_full_depth": float(np.mean(capped))}
         summary["suites"][suite] = stats
         print(f"{suite:24s} points {stats['points']:6d} AL {stats['al']:.3f} +- {stats['al_stderr']:.3f}"
@@ -164,6 +168,8 @@ def main() -> None:
     summary["overall"] = {"points": int(every.size), **_estimates(every)}
     json.dump(summary, open(args.out + ".json", "w"), indent=1)
     np.savez(args.out + ".npz", **per_point)
+    # Per-point P(full depth) and rollout index, for muse.eval.block_headroom.
+    np.savez(args.out + ".depth.npz", **depth_points)
     print("overall", json.dumps(summary["overall"]))
 
 
