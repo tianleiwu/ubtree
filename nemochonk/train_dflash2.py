@@ -8,6 +8,10 @@ the 15 draft rows, weighted ``exp(-(j-1)/gamma)``:
 * selector: ``CandidateSelector`` scores of the proposer's top-K candidates with the true predecessor token,
   KL(target restricted to the candidates || softmax(scores)).
 
+An ``--init`` whose config has a ``bigram_selector`` (``nemochonk.init_ubtree``) trains UBTree's selector instead: factors
+from the target embedding on top of the codebooks, per-depth scales, and the KL over ``training_kl_support_k``
+candidates. With ``--names`` it can share every target pass with a DFlash 2 drafter as a paired control.
+
 The selector is replicated (not FSDP-sharded; it runs a rank-dependent number of times per micro-step) and its
 gradients are all-reduced every step. Schedules: ``cosine`` or ``wsd`` (warmup, constant, linear decay over the last
 ``--decay-ratio`` of ``--max-steps``), so a pilot run can be continued by the full run.
@@ -36,7 +40,7 @@ from nemochonk.target import CAPTURE_READOUT, DEFAULT_TARGET_PATH, load_nemochon
 LOG_DEPTHS = (1, 2, 4, 8, 15)
 # Per-drafter state; the target, data and anchors are shared (pilot mode trains several drafters per target pass).
 SLOT_ATTRS = ("args", "draft", "selector_params", "selector_trainable", "backbone_trainable", "optimizers",
-              "schedulers", "config_dict")
+              "schedulers", "config_dict", "top_k", "ubtree")
 
 
 def build_parser():
@@ -106,9 +110,9 @@ class Trainer(base.Trainer):
             self.step = 0
             self.micro = 0
             self._build_draft()
-            layout = (self.block, self.window, tuple(self.layer_ids), self.mask_token_id, self.top_k)
+            layout = (self.block, self.window, tuple(self.layer_ids), self.mask_token_id)
             if shared not in (None, layout):
-                raise ValueError(f"{init}: block/window/taps/mask/top-k {layout} differ from the first drafter {shared}")
+                raise ValueError(f"{init}: block/window/taps/mask {layout} differ from the first drafter {shared}")
             shared = layout
             self._build_optimizer()
             if args.resume:
@@ -133,13 +137,23 @@ class Trainer(base.Trainer):
 
         args = self.args
         config = Qwen3Config.from_pretrained(args.init)
-        draft = DFlash2DraftModel.from_pretrained(args.init, config=config, dtype=torch.float32)
+        ubtree_meta = config.dflash_config.get("bigram_selector")
+        self.ubtree = ubtree_meta is not None
+        if self.ubtree:
+            from specforge.modeling.draft.ubtree import DFlashHiddenBigramSelector
+            from specforge.modeling.draft.ubtree_dflash2 import UBTreeDFlash2DraftModel
+
+            DFlashHiddenBigramSelector.forward = base._selector_forward
+            draft = UBTreeDFlash2DraftModel.from_pretrained(args.init, config=config, dtype=torch.float32)
+        else:
+            draft = DFlash2DraftModel.from_pretrained(args.init, config=config, dtype=torch.float32)
         draft.config._attn_implementation = "flex_attention" if args.attention == "flex" else "sdpa"
         self.block = int(draft.block_size)
         self.window = draft.sliding_window
         self.layer_ids = list(draft.target_layer_ids)
         self.mask_token_id = int(draft.mask_token_id)
-        self.top_k = int(draft.candidate_selector.top_k)
+        # The candidates of the selector's KL: the served top-K, or UBTree's wider training support.
+        self.top_k = int(ubtree_meta["training_kl_support_k"] if self.ubtree else draft.candidate_selector.top_k)
         if args.activation_checkpointing:
             from torch.utils.checkpoint import checkpoint
 
@@ -152,7 +166,7 @@ class Trainer(base.Trainer):
                 layer.forward = wrapped
         draft.to(self.device)
         policy = MixedPrecisionPolicy(param_dtype=torch.bfloat16, reduce_dtype=torch.float32)
-        self.selector_params = list(draft.candidate_selector.parameters())
+        self.selector_params = list((draft.bigram_selector if self.ubtree else draft.candidate_selector).parameters())
         for layer in draft.layers:
             fully_shard(layer, mp_policy=policy)
         fully_shard(draft, mp_policy=policy, ignored_params=set(self.selector_params))
@@ -202,11 +216,11 @@ class Trainer(base.Trainer):
         # rank must still run the micro-step for the FSDP collectives).
         return super()._sample_anchors(length, min(response_start, max(1, length - 64)))
 
-    def _chunk(self, hidden, labels, predecessors, valid, teacher_hidden, depth_weight):
-        """Additive terms for a chunk of blocks: ``hidden [n, 15, H]`` and aligned per-row tensors."""
+    def _chunk(self, tables, hidden, labels, predecessors, valid, teacher_hidden, depth_weight):
+        """Additive terms for a chunk of blocks: ``hidden [n, 15, H]`` and aligned per-row tensors. ``tables`` are the
+        UBTree selector's token factors, None for the DFlash 2 selector."""
         from specforge.core.ubtree import candidate_restricted_forward_kl
 
-        selector = self.draft.candidate_selector
         unary = self.target.raw_logits(hidden).float()  # [n, 15, V]
         with torch.no_grad():
             teacher_logits = self.target.true_logits(teacher_hidden)
@@ -217,12 +231,15 @@ class Trainer(base.Trainer):
         weight = valid.float() * depth_weight
         terms_kl = (kl * weight).sum()
         top_logits, candidates = unary.topk(self.top_k, dim=-1)
-        scores = selector.score_candidates(
-            candidate_ids=candidates,
-            unary_logits=top_logits,
-            hidden_states=hidden.float(),
-            predecessor_ids=predecessors,
-        )
+        if tables is not None:
+            scores = self.draft.bigram_selector("score", hidden, predecessors, candidates, top_logits, *tables)
+        else:
+            scores = self.draft.candidate_selector.score_candidates(
+                candidate_ids=candidates,
+                unary_logits=top_logits,
+                hidden_states=hidden.float(),
+                predecessor_ids=predecessors,
+            )
         sel_kl = candidate_restricted_forward_kl(teacher_logits.gather(-1, candidates), scores)
         terms_sel = (sel_kl * weight).sum()
         loss = terms_kl + self.args.selector_weight * terms_sel
@@ -303,8 +320,9 @@ class Trainer(base.Trainer):
         valid = index < length
         teacher_hidden = final_hidden[(index - 1).clamp(max=length - 1)]
         depth_weight = self.depth_weights[None, :].expand(num, depth)
+        tables = self.draft.bigram_selector("tables", self.target.embed_weight) if self.ubtree else None
         loss, stats, per_depth = checkpointed_chunk_reduce(
-            self._chunk,
+            functools.partial(self._chunk, tables),
             hidden,
             labels,
             predecessors,
@@ -377,6 +395,11 @@ class Trainer(base.Trainer):
                         "tok_per_s": round(tokens_seen * self.world / elapsed),
                         "elapsed_min": round(elapsed / 60, 1),
                     }
+                    if slot["ubtree"]:
+                        scales = slot["draft"].bigram_selector.depth_conditioner.scale_values()
+                        record["unary_scale"], record["transition_scale"] = (
+                            [round(v, 3) for v in x.tolist()[::3]] for x in scales
+                        )
                     if self.rank == 0:
                         print(json.dumps({"name": slot["name"], **record} if slot["name"] else record), flush=True)
                         with open(os.path.join(slot["args"].output, "train_log.jsonl"), "a") as handle:

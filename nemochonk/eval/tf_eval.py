@@ -43,6 +43,7 @@ def load_drafter(path: str, device):
     model = DFlash2DraftModel.from_pretrained(path, config=config, dtype=torch.bfloat16).to(device).eval()
     model.config._attn_implementation = "sdpa"
     model.candidate_selector.float()  # BF16 checkpoint weights, FP32 scoring (as in training)
+    scale_selector(model, config.dflash_config, device)
     model._tf_mask_embedding = None
     mask_file = os.path.join(path, "mask_embedding.safetensors")
     if os.path.exists(mask_file):  # learned mask vector instead of the mask token's target embedding
@@ -50,6 +51,26 @@ def load_drafter(path: str, device):
 
         model._tf_mask_embedding = load_file(mask_file)["mask_embedding"].to(device=device, dtype=torch.bfloat16)
     return model
+
+
+def scale_selector(model, dflash_config: dict, device) -> None:
+    """Applies the per-depth scales of a folded UBTree selector: score = unary_scale[d] * unary + transition_scale[d] *
+    transition, which DFlash 2's scorer computes from the unary logits and hidden states scaled per depth."""
+    unary, transition = (dflash_config.get(f"selector_{k}_scale") for k in ("unary", "transition"))
+    if unary is None:
+        return
+    alpha = torch.tensor(unary, device=device)[None, :, None]
+    lam = torch.tensor(transition, device=device)[None, :, None]
+    for name in ("score_candidates", "build_lattice"):
+        inner = getattr(model.candidate_selector, name)
+
+        def scaled(*, unary_logits, hidden_states, _inner=inner, **kwargs):
+            return _inner(unary_logits=unary_logits * alpha, hidden_states=hidden_states * lam, **kwargs)
+
+        setattr(model.candidate_selector, name, scaled)
+    # The original walk scores one depth at a time, where the scales have no depth axis to broadcast over.
+    lattice = model.candidate_selector.build_lattice
+    model.candidate_selector.greedy_path = lambda **kwargs: lattice_walk(lattice(**kwargs), kwargs["candidate_ids"])[0]
 
 
 def tree_accept(logp: np.ndarray, cand: np.ndarray, truth: np.ndarray, budget: int, width: int) -> int:
