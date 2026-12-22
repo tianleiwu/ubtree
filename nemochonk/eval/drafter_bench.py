@@ -27,6 +27,7 @@ def main() -> None:
     ap.add_argument("--past", type=int, default=2048)
     ap.add_argument("--batch", type=int, default=1)
     ap.add_argument("--iters", type=int, default=30)
+    ap.add_argument("--breakdown", action="store_true", help="also print the per-kernel time of the last pass")
     args = ap.parse_args()
 
     import numpy as np
@@ -112,8 +113,16 @@ def main() -> None:
             run()
             walls.append((time.perf_counter() - t0) * 1e3)
         kernels.append(sum(e.device_time for e in prof.events() if e.device_type.name == "CUDA") / 1e3)
-    print(json.dumps({"package": str(args.package), "block": block, "ctx": n, "batch": B,
+    print(json.dumps({"package": str(args.package), "block": block, "ctx": n, "batch": B, "past": args.past,
                       "wall_ms": round(statistics.median(walls), 3), "kernel_ms": round(statistics.median(kernels), 3)}))
+    if args.breakdown:
+        per_kernel = {}
+        for e in prof.events():
+            if e.device_type.name == "CUDA":
+                count, total = per_kernel.get(e.name, (0, 0.0))
+                per_kernel[e.name] = (count + 1, total + e.device_time)
+        for name, (count, total) in sorted(per_kernel.items(), key=lambda kv: -kv[1][1])[:25]:
+            print(f"  {total / 1e3:7.3f} ms  x{count:3d}  {name[:110]}")
 
 
 if __name__ == "__main__":
