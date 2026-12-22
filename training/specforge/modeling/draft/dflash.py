@@ -174,6 +174,21 @@ def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
     return q_embed, k_embed
 
 
+def _is_nope_layer(config: Qwen3Config, layer_idx: int) -> bool:
+    """Whether ``config.no_rope_layers`` exempts this layer from RoPE.
+
+    Accepts the per-layer flag list of SmolLM3-style configs (one entry per layer, 0 = no RoPE) and a list
+    of layer indices (any other length, e.g. ``[4]`` for a final NoPE full-attention layer).
+    """
+
+    layers = getattr(config, "no_rope_layers", None)
+    if not layers:
+        return False
+    if len(layers) == config.num_hidden_layers:
+        return int(layers[layer_idx]) == 0
+    return layer_idx in {int(x) for x in layers}
+
+
 def _rotate_half_interleaved(x: torch.Tensor) -> torch.Tensor:
     """Rotate consecutive pairs, the DeepSeek-style MLA RoPE convention."""
 
@@ -388,7 +403,8 @@ class Qwen3DFlashAttention(Qwen3DFlashAttentionBase):
         k = self.k_norm(k).transpose(1, 2)
         v = v.transpose(1, 2)
         cos, sin = position_embeddings
-        q, k = apply_rotary_pos_emb(q, k, cos, sin)
+        if not _is_nope_layer(self.config, self.layer_idx):
+            q, k = apply_rotary_pos_emb(q, k, cos, sin)
         return q, k, v
 
 
