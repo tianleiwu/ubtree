@@ -174,7 +174,7 @@ def load_jsonl_messages(path: str, family: str) -> list[dict]:
             r = json.loads(line)
             msgs = before_answer(r["messages"])
             if msgs:
-                rows.append({"key": f"{family}/{r.get('uuid', i)}", "messages": msgs})
+                rows.append({"key": f"{family}/{r.get('uuid', 'row')}/{i}", "messages": msgs})  # uuids repeat
     return rows
 
 
