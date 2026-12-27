@@ -120,7 +120,11 @@ def run(args) -> None:
         name, path = spec.split("=", 1)
         head_of[name] = heads[path.endswith("@full")]
         path = path.removesuffix("@full")
-        drafts[name] = prepare(path, args.block, device)
+        rounded = path.endswith("@rope16")
+        drafts[name] = prepare(path.removesuffix("@rope16"), args.block, device)
+        if rounded:  # rotary frequencies as a drafter cast to BF16 has them
+            rotary = drafts[name].rotary_emb
+            rotary.inv_freq = rotary.inv_freq.to(torch.bfloat16)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             tables[name] = drafts[name].bigram_selector.tied_token_factorizer.full_tables(target.embed_weight)
     taps = sorted({t for d in drafts.values() for t in d.target_layer_ids})

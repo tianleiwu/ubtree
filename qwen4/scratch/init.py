@@ -25,6 +25,7 @@ ARCHS = {
     "kvread4": {"readers": {1: 27, 2: 31, 3: 35, 4: 39}},
     # combinations for the finalists
     "taps_kvread": {"taps": WIDE_TAPS, "readers": {1: 31, 3: 39}},
+    "taps_kvread_early": {"taps": WIDE_TAPS, "readers": {0: 31, 2: 39}},
     "taps_kvread_sel": {"taps": WIDE_TAPS, "readers": {1: 31, 3: 39}, "rank": 512, "hidden_context": 2},
     "taps_kvread4": {"taps": WIDE_TAPS, "readers": {1: 27, 2: 31, 3: 35, 4: 39}},
     "kvread_early": {"readers": {0: 31, 2: 39}},
